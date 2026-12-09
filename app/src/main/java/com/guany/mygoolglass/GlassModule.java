@@ -34,7 +34,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam load) {
-        XposedBridge.log("MyGool Glass 0.3: callback package=" + load.packageName
+        XposedBridge.log("MyGool Glass 0.4: callback package=" + load.packageName
                 + " process=" + load.processName);
         if (!TARGET.equals(load.packageName)) return;
         Set<View> installed = Collections.newSetFromMap(new java.util.WeakHashMap<>());
@@ -45,7 +45,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
                 if (!TARGET.equals(screen.getPackageName())) return;
                 View decor = screen.getWindow().getDecorView();
                 if (!installed.add(decor)) return;
-                XposedBridge.log("MyGool Glass 0.3: activity " + screen.getClass().getName());
+                XposedBridge.log("MyGool Glass 0.4: activity " + screen.getClass().getName());
                 Controller controller = new Controller(decor);
                 decor.getViewTreeObserver().addOnPreDrawListener(controller);
                 decor.addOnAttachStateChangeListener(controller);
@@ -62,6 +62,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
         private boolean capturing;
         private boolean announcedHost;
         private int reportedBars = -1;
+        private boolean reportedCandidates;
 
         Controller(View decor) { this.decor = decor; }
 
@@ -77,16 +78,17 @@ public final class GlassModule implements IXposedHookLoadPackage {
                 if (host == null || host.getWidth() == 0) return true;
                 if (!announcedHost) {
                     announcedHost = true;
-                    XposedBridge.log("MyGool Glass 0.3: NSGo host found");
+                    XposedBridge.log("MyGool Glass 0.4: NSGo host found");
                 }
                 long now = android.os.SystemClock.uptimeMillis();
                 if (now >= nextScan) {
                     nextScan = now + 200;
                     Set<View> visible = Collections.newSetFromMap(new IdentityHashMap<>());
+                    findSemanticBars(visible);
                     findBars(host, visible);
                     if (reportedBars != visible.size()) {
                         reportedBars = visible.size();
-                        XposedBridge.log("MyGool Glass 0.3: matched bars=" + reportedBars);
+                        XposedBridge.log("MyGool Glass 0.4: matched bars=" + reportedBars);
                     }
                     bars.entrySet().removeIf(entry -> {
                         if (visible.contains(entry.getKey())) return false;
@@ -127,19 +129,84 @@ public final class GlassModule implements IXposedHookLoadPackage {
             boolean bottom = wide && height >= dp(40) && height <= dp(135)
                     && location.bottom >= window.bottom - dp(62)
                     && ("�ᰲ".contentEquals(label == null ? "" : label) || hasMainTabs(group));
-            boolean top = wide && height >= dp(44) && height <= dp(93)
-                    && location.top <= window.top + dp(50) && hasHeaderContent(group);
-            if (group != host && (top || bottom)) {
-                visible.add(group);
-                Bar bar = bars.get(group);
-                if (bar == null) {
-                    bar = new Bar(this, group, bottom);
-                    bars.put(group, bar);
-                }
-                bar.apply();
+            boolean top = wide && height >= dp(42) && height <= dp(120)
+                    && location.top <= window.top + dp(80)
+                    && (hasHeaderContent(group) || Math.abs(height - dp(56)) <= dp(4));
+            if (visible.contains(group)) return;
+            if (group != host && (top || bottom) && !overlapsMatched(group, visible)) {
+                install(group, bottom, visible);
                 return;
             }
             for (int i = group.getChildCount() - 1; i >= 0; i--) findBars(group.getChildAt(i), visible);
+        }
+
+        private void findSemanticBars(Set<View> visible) {
+            Object value;
+            try {
+                value = XposedHelpers.getObjectField(host, "byView");
+            } catch (NoSuchFieldError missing) {
+                if (!reportedCandidates) {
+                    XposedBridge.log("MyGool Glass 0.4: NSGo node registry unavailable");
+                    reportedCandidates = true;
+                }
+                return;
+            }
+            if (!(value instanceof Map<?, ?> registry)) return;
+            Rect window = new Rect();
+            if (!host.getGlobalVisibleRect(window)) return;
+            View bottom = null;
+            int bottomEdge = Integer.MIN_VALUE;
+            StringBuilder candidates = new StringBuilder();
+            for (Map.Entry<?, ?> entry : registry.entrySet()) {
+                if (!(entry.getKey() instanceof View view) || entry.getValue() == null) continue;
+                Object node = entry.getValue();
+                try {
+                    int role = XposedHelpers.getIntField(node, "role");
+                    String label = (String) XposedHelpers.getObjectField(node, "label");
+                    if (role != 12 && !"酷安".equals(label)) continue;
+                    Rect frame = new Rect();
+                    if (!view.isShown() || view.getAlpha() < 0.8f || !view.getGlobalVisibleRect(frame)) continue;
+                    if (candidates.length() < 500) {
+                        candidates.append(" role=").append(role).append(" frame=").append(frame.toShortString());
+                    }
+                    if (role == 12 && "酷安".equals(label)
+                            && frame.width() >= window.width() * 0.60f
+                            && frame.height() >= dp(30) && frame.height() <= dp(150)
+                            && frame.centerY() >= window.centerY() && frame.bottom > bottomEdge) {
+                        bottom = view;
+                        bottomEdge = frame.bottom;
+                    }
+                } catch (NoSuchFieldError mismatch) {
+                    break;
+                }
+            }
+            if (!reportedCandidates && (bottom != null || candidates.length() > 0)) {
+                reportedCandidates = true;
+                XposedBridge.log("MyGool Glass 0.4: host " + window.toShortString()
+                        + " tab candidates:" + candidates);
+            }
+            if (bottom != null) install(bottom, true, visible);
+        }
+
+        private void install(View view, boolean bottom, Set<View> visible) {
+            visible.add(view);
+            Bar bar = bars.get(view);
+            if (bar == null) {
+                bar = new Bar(this, view, bottom);
+                bars.put(view, bar);
+                XposedBridge.log("MyGool Glass 0.4: styled " + (bottom ? "bottom" : "top"));
+            }
+            bar.apply();
+        }
+
+        private boolean overlapsMatched(View view, Set<View> visible) {
+            Rect bounds = new Rect();
+            if (!view.getGlobalVisibleRect(bounds)) return false;
+            for (View matched : visible) {
+                Rect other = new Rect();
+                if (matched.getGlobalVisibleRect(other) && Rect.intersects(bounds, other)) return true;
+            }
+            return false;
         }
 
         private boolean hasMainTabs(ViewGroup group) {
