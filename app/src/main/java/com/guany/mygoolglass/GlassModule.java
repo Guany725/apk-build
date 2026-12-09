@@ -34,8 +34,9 @@ public final class GlassModule implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam load) {
+        XposedBridge.log("MyGool Glass 0.3: callback package=" + load.packageName
+                + " process=" + load.processName);
         if (!TARGET.equals(load.packageName)) return;
-        XposedBridge.log("MyGool Glass 0.2: loaded in " + load.processName);
         Set<View> installed = Collections.newSetFromMap(new java.util.WeakHashMap<>());
         XposedHelpers.findAndHookMethod(Activity.class, "onPostResume", new XC_MethodHook() {
             @Override
@@ -44,7 +45,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
                 if (!TARGET.equals(screen.getPackageName())) return;
                 View decor = screen.getWindow().getDecorView();
                 if (!installed.add(decor)) return;
-                XposedBridge.log("MyGool Glass 0.2: activity " + screen.getClass().getName());
+                XposedBridge.log("MyGool Glass 0.3: activity " + screen.getClass().getName());
                 Controller controller = new Controller(decor);
                 decor.getViewTreeObserver().addOnPreDrawListener(controller);
                 decor.addOnAttachStateChangeListener(controller);
@@ -76,7 +77,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
                 if (host == null || host.getWidth() == 0) return true;
                 if (!announcedHost) {
                     announcedHost = true;
-                    XposedBridge.log("MyGool Glass 0.2: NSGo host found");
+                    XposedBridge.log("MyGool Glass 0.3: NSGo host found");
                 }
                 long now = android.os.SystemClock.uptimeMillis();
                 if (now >= nextScan) {
@@ -85,7 +86,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
                     findBars(host, visible);
                     if (reportedBars != visible.size()) {
                         reportedBars = visible.size();
-                        XposedBridge.log("MyGool Glass 0.2: matched bars=" + reportedBars);
+                        XposedBridge.log("MyGool Glass 0.3: matched bars=" + reportedBars);
                     }
                     bars.entrySet().removeIf(entry -> {
                         if (visible.contains(entry.getKey())) return false;
