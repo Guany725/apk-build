@@ -6,6 +6,7 @@ on:
     paths:
       - 'app/**'
       - 'settings.gradle'
+      - '.github/workflows/build-apk.yml'
 permissions:
   contents: read
 jobs:
@@ -20,7 +21,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: sdkmanager 'platforms;android-35'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
       - run: gradle --no-daemon :app:assembleDebug
       - run: cp app/build/outputs/apk/debug/app-debug.apk MyGool-Glass-LSPosed.apk
       - uses: actions/upload-artifact@v4
