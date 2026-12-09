@@ -1,0 +1,14 @@
+plugins { id "com.android.application" version "8.7.3" }
+android {
+    namespace "com.guany.mygoolglass"
+    compileSdk 35
+    defaultConfig {
+        applicationId "com.guany.mygoolglass"
+        minSdk 31
+        targetSdk 35
+        versionCode 1
+        versionName "0.1"
+    }
+}
+dependencies { compileOnly "de.robv.android.xposed:api:82" }
+
