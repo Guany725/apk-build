@@ -36,7 +36,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam load) {
-        XposedBridge.log("MyGool Glass 0.7: callback package=" + load.packageName
+        XposedBridge.log("MyGool Glass 0.8: callback package=" + load.packageName
                 + " process=" + load.processName);
         if (!TARGET.equals(load.packageName)) return;
         Set<View> installed = Collections.newSetFromMap(new java.util.WeakHashMap<>());
@@ -47,7 +47,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
                 if (!TARGET.equals(screen.getPackageName())) return;
                 View decor = screen.getWindow().getDecorView();
                 if (!installed.add(decor)) return;
-                XposedBridge.log("MyGool Glass 0.7: activity " + screen.getClass().getName());
+                XposedBridge.log("MyGool Glass 0.8: activity " + screen.getClass().getName());
                 Controller controller = new Controller(screen.getWindow(), decor);
                 decor.getViewTreeObserver().addOnPreDrawListener(controller);
                 decor.addOnAttachStateChangeListener(controller);
@@ -99,7 +99,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
                 if (host == null || host.getWidth() == 0) return true;
                 if (!announcedHost) {
                     announcedHost = true;
-                    XposedBridge.log("MyGool Glass 0.7: NSGo host found");
+                    XposedBridge.log("MyGool Glass 0.8: NSGo host found");
                 }
                 long now = android.os.SystemClock.uptimeMillis();
                 if (now >= nextScan) {
@@ -108,9 +108,10 @@ public final class GlassModule implements IXposedHookLoadPackage {
                     findSemanticBars(visible);
                     findBars(host, visible);
                     findDetailAndHomePanels(host, visible);
+                    removeNestedPanels(visible);
                     if (reportedBars != visible.size()) {
                         reportedBars = visible.size();
-                        XposedBridge.log("MyGool Glass 0.7: matched bars=" + reportedBars);
+                        XposedBridge.log("MyGool Glass 0.8: matched bars=" + reportedBars);
                     }
                     bars.entrySet().removeIf(entry -> {
                         if (visible.contains(entry.getKey())) return false;
@@ -174,7 +175,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
                 value = XposedHelpers.getObjectField(host, "byView");
             } catch (NoSuchFieldError missing) {
                 if (!reportedCandidates) {
-                    XposedBridge.log("MyGool Glass 0.7: NSGo node registry unavailable");
+                    XposedBridge.log("MyGool Glass 0.8: NSGo node registry unavailable");
                     reportedCandidates = true;
                 }
                 return;
@@ -210,7 +211,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
             }
             if (!reportedCandidates && (bottom != null || candidates.length() > 0)) {
                 reportedCandidates = true;
-                XposedBridge.log("MyGool Glass 0.7: host " + window.toShortString()
+                XposedBridge.log("MyGool Glass 0.8: host " + window.toShortString()
                         + " tab candidates:" + candidates);
             }
             if (bottom != null) install(bottom, true, visible);
@@ -259,6 +260,26 @@ public final class GlassModule implements IXposedHookLoadPackage {
             }
         }
 
+        private void removeNestedPanels(Set<View> visible) {
+            Set<View> remove = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (View view : visible) {
+                Bar child = bars.get(view);
+                if (child == null || child.bottom) continue;
+                for (android.view.ViewParent p = view.getParent(); p instanceof View parent; p = parent.getParent()) {
+                    Bar outer = bars.get(parent);
+                    if (visible.contains(parent) && outer != null && !outer.bottom) {
+                        remove.add(view);
+                        break;
+                    }
+                }
+            }
+            for (View view : remove) {
+                Bar child = bars.remove(view);
+                if (child != null) child.restore();
+                visible.remove(view);
+            }
+        }
+
         private void install(View view, boolean bottom, Set<View> visible) {
             install(view, bottom, bottom ? "navigation" : "header", visible);
         }
@@ -269,7 +290,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
             if (bar == null) {
                 bar = new Bar(this, view, bottom, style);
                 bars.put(view, bar);
-                XposedBridge.log("MyGool Glass 0.7: styled " + style);
+                XposedBridge.log("MyGool Glass 0.8: styled " + style);
             }
             bar.apply();
         }
@@ -510,6 +531,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
         }
 
         void clearStrip(View strip) {
+            if (strip.getBackground() instanceof Bar) return;
             Drawable marker = transparentStrips.get(strip);
             if (marker == null) {
                 marker = new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT);
@@ -599,7 +621,8 @@ public final class GlassModule implements IXposedHookLoadPackage {
             view.getLocationInWindow(barPosition);
             int hostTop = hostPosition[1];
             int hostBottom = hostTop + host.getHeight();
-            int sourceHeight = Math.min(view.getHeight(), host.getHeight());
+            int requestedHeight = controller.headerGlass == this ? controller.headerBand.height() : view.getHeight();
+            int sourceHeight = Math.min(requestedHeight, host.getHeight());
             int sourceTop = (bottom || "post-actions".equals(style)) ? barPosition[1] - sourceHeight : barPosition[1] + view.getHeight();
             if (controller.headerGlass == this) sourceTop = controller.headerBand.bottom;
             sourceTop = Math.max(hostTop, Math.min(sourceTop, hostBottom - sourceHeight));
@@ -607,6 +630,25 @@ public final class GlassModule implements IXposedHookLoadPackage {
             int right = Math.min(hostPosition[0] + host.getWidth(), barPosition[0] + view.getWidth());
             if (right <= left || sourceHeight < 2) return;
             Rect area = new Rect(left, sourceTop, right, sourceTop + sourceHeight);
+            // Window pixels must exclude every active glass panel to prevent feedback.
+            boolean moved;
+            int passes = 0;
+            do {
+                moved = false;
+                for (Bar panel : controller.bars.values()) {
+                    int[] location = new int[2];
+                    panel.view.getLocationInWindow(location);
+                    Rect panelBounds = new Rect(location[0], location[1],
+                            location[0] + panel.view.getWidth(), location[1] + panel.view.getHeight());
+                    if (!Rect.intersects(area, panelBounds)) continue;
+                    int top = (bottom || "post-actions".equals(style))
+                            ? panelBounds.top - area.height() : panelBounds.bottom;
+                    if (top < hostTop || top + area.height() > hostBottom) return;
+                    area.offsetTo(area.left, top);
+                    moved = true;
+                }
+            } while (moved && ++passes < controller.bars.size() + 1);
+            if (moved) return;
             int width = Math.max(1, area.width() / 4);
             int height = Math.max(1, area.height() / 4);
             if (pendingSample == null || pendingSample.getWidth() != width || pendingSample.getHeight() != height) {
