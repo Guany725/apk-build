@@ -1,0 +1,303 @@
+package com.guany.mygoolglass;
+
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
+import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
+import android.os.Bundle;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.widget.TextView;
+
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.Set;
+
+import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+public final class GlassModule implements IXposedHookLoadPackage {
+    private static final String TARGET = "com.lemonfish.mycoolapkgo";
+    private static final String HOST = "dev.oneo.nsgo.NsgoView";
+
+    @Override
+    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam load) {
+        if (!TARGET.equals(load.packageName) || !TARGET.equals(load.processName)) return;
+        Class<?> activity = XposedHelpers.findClassIfExists("dev.oneo.nsgo.NsgoActivity", load.classLoader);
+        if (activity == null) return;
+        XposedHelpers.findAndHookMethod(activity, "onCreate", Bundle.class, new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                Activity screen = (Activity) param.thisObject;
+                View decor = screen.getWindow().getDecorView();
+                Controller controller = new Controller(decor);
+                decor.getViewTreeObserver().addOnPreDrawListener(controller);
+                decor.addOnAttachStateChangeListener(controller);
+            }
+        });
+    }
+
+    private static final class Controller implements ViewTreeObserver.OnPreDrawListener,
+            View.OnAttachStateChangeListener {
+        private final View decor;
+        private final Map<View, Bar> bars = new IdentityHashMap<>();
+        private View host;
+        private long nextScan;
+        private boolean capturing;
+
+        Controller(View decor) { this.decor = decor; }
+
+        int dp(float value) {
+            return Math.round(decor.getResources().getDisplayMetrics().density * value);
+        }
+
+        @Override
+        public boolean onPreDraw() {
+            if (capturing) return true;
+            try {
+                if (host == null || !host.isAttachedToWindow()) host = findHost(decor);
+                if (host == null || host.getWidth() == 0) return true;
+                long now = android.os.SystemClock.uptimeMillis();
+                if (now >= nextScan) {
+                    nextScan = now + 200;
+                    Set<View> visible = Collections.newSetFromMap(new IdentityHashMap<>());
+                    findBars(host, visible);
+                    bars.entrySet().removeIf(entry -> {
+                        if (visible.contains(entry.getKey())) return false;
+                        entry.getValue().restore();
+                        return true;
+                    });
+                }
+            } catch (RuntimeException error) {
+                XposedBridge.log(error);
+                onViewDetachedFromWindow(decor);
+            }
+            return true;
+        }
+
+        private View findHost(View view) {
+            if (HOST.equals(view.getClass().getName())) return view;
+            if (view instanceof ViewGroup group) {
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    View result = findHost(group.getChildAt(i));
+                    if (result != null) return result;
+                }
+            }
+            return null;
+        }
+
+        private void findBars(View view, Set<View> visible) {
+            if (!view.isShown() || view.getAlpha() < 0.8f) return;
+            if (!(view instanceof ViewGroup group)) return;
+            Rect location = new Rect();
+            if (!group.getGlobalVisibleRect(location)) return;
+            Rect window = new Rect();
+            if (!host.getGlobalVisibleRect(window)) return;
+            int height = group.getHeight();
+            boolean wide = group.getWidth() >= window.width() * 0.89f;
+            CharSequence label = group.getContentDescription();
+            boolean bottom = wide && height >= dp(40) && height <= dp(105)
+                    && location.bottom >= window.bottom - dp(62)
+                    && ("�ᰲ".contentEquals(label == null ? "" : label) || hasMainTabs(group));
+            boolean top = wide && height >= dp(44) && height <= dp(93)
+                    && location.top <= window.top + dp(50) && hasHeaderContent(group);
+            if (group != host && (top || bottom)) {
+                visible.add(group);
+                Bar bar = bars.get(group);
+                if (bar == null) {
+                    bar = new Bar(this, group, bottom);
+                    bars.put(group, bar);
+                }
+                bar.apply();
+                return;
+            }
+            for (int i = group.getChildCount() - 1; i >= 0; i--) findBars(group.getChildAt(i), visible);
+        }
+
+        private boolean hasMainTabs(ViewGroup group) {
+            return containsText(group, "��ҳ", 3) && containsText(group, "����", 3)
+                    && containsText(group, "����", 3) && containsText(group, "�ҵ�", 3);
+        }
+
+        private boolean hasHeaderContent(ViewGroup group) {
+            return containsText(group, "����", 2) || containsText(group, "����", 2)
+                    || containsText(group, "����", 2) || containsText(group, "����", 2)
+                    || containsText(group, "�ҵ�", 2) || containsText(group, "�ᰲ", 2);
+        }
+
+        private boolean containsText(View view, String expected, int depth) {
+            if (!view.isShown()) return false;
+            CharSequence description = view.getContentDescription();
+            if (description != null && expected.contentEquals(description)) return true;
+            if (view instanceof TextView text && expected.contentEquals(text.getText())) return true;
+            if (depth > 0 && view instanceof ViewGroup group) {
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    if (containsText(group.getChildAt(i), expected, depth - 1)) return true;
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public void onViewAttachedToWindow(View view) {}
+
+        @Override
+        public void onViewDetachedFromWindow(View view) {
+            ViewTreeObserver observer = decor.getViewTreeObserver();
+            if (observer.isAlive()) observer.removeOnPreDrawListener(this);
+            decor.removeOnAttachStateChangeListener(this);
+            for (Bar bar : bars.values()) bar.restore();
+            bars.clear();
+        }
+    }
+
+    private static final class Bar extends Drawable {
+        private final Controller controller;
+        private final View view;
+        private final boolean bottom;
+        private final float originalTranslation;
+        private final float originalElevation;
+        private final Paint tint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint image = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private final RectF shape = new RectF();
+        private final android.graphics.Path clip = new android.graphics.Path();
+        private final RenderNode blur = new RenderNode("MyGoolApk glass");
+        private final int[] hostPosition = new int[2];
+        private final int[] barPosition = new int[2];
+        private Drawable original;
+        private Bitmap sample;
+        private long nextSample;
+        private boolean sampleReady;
+        private boolean samplingUnavailable;
+
+        Bar(Controller controller, View view, boolean bottom) {
+            this.controller = controller;
+            this.view = view;
+            this.bottom = bottom;
+            originalTranslation = view.getTranslationY();
+            originalElevation = view.getElevation();
+            float radius = Math.max(1f, controller.dp(16) / 4f);
+            blur.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
+        }
+
+        void apply() {
+            if (view.getBackground() != this) {
+                original = view.getBackground();
+                view.setBackground(this);
+            }
+            if (bottom) {
+                view.setTranslationY(originalTranslation - controller.dp(14));
+                view.setElevation(originalElevation + controller.dp(3));
+            }
+        }
+
+        void restore() {
+            if (view.getBackground() == this) view.setBackground(original);
+            if (bottom) {
+                view.setTranslationY(originalTranslation);
+                view.setElevation(originalElevation);
+            }
+            blur.discardDisplayList();
+            sample = null;
+            sampleReady = false;
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            if (controller.capturing) return;
+            Rect bounds = getBounds();
+            if (bounds.isEmpty()) return;
+            int sides = bottom ? controller.dp(12) : 0;
+            shape.set(bounds.left + sides, bounds.top, bounds.right - sides, bounds.bottom);
+            if (shape.isEmpty()) return;
+            float radius = bottom ? shape.height() / 2f : 0f;
+            clip.reset();
+            clip.addRoundRect(shape, radius, radius, android.graphics.Path.Direction.CW);
+            int save = canvas.save();
+            canvas.clipPath(clip);
+            boolean drewBlur = canvas.isHardwareAccelerated() && capture();
+            if (drewBlur) {
+                int imageSave = canvas.save();
+                canvas.translate(bounds.left, bounds.top);
+                canvas.scale(bounds.width() / (float) sample.getWidth(), bounds.height() / (float) sample.getHeight());
+                canvas.drawRenderNode(blur);
+                canvas.restoreToCount(imageSave);
+            }
+            boolean dark = (view.getResources().getConfiguration().uiMode & 0x30) == 0x20;
+            tint.setColor(dark ? (drewBlur ? 0xAE202329 : 0xFF262930)
+                    : (drewBlur ? 0xA8F6F8FB : 0xFFF2F4F8));
+            canvas.drawRoundRect(shape, radius, radius, tint);
+            if (bottom) {
+                outline.setStyle(Paint.Style.STROKE);
+                outline.setStrokeWidth(controller.dp(1));
+                outline.setColor(dark ? 0x407F8999 : 0x66FFFFFF);
+                canvas.drawRoundRect(shape, radius, radius, outline);
+            }
+            canvas.restoreToCount(save);
+        }
+
+        private boolean capture() {
+            if (samplingUnavailable) return false;
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now < nextSample) return sampleReady;
+            nextSample = now + 45;
+            View host = controller.host;
+            if (host == null || !host.isAttachedToWindow()) return false;
+            int width = Math.max(1, getBounds().width() / 4);
+            int height = Math.max(1, getBounds().height() / 4);
+            if (sample == null || sample.getWidth() != width || sample.getHeight() != height) {
+                sample = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            }
+            sample.eraseColor(0);
+            host.getLocationInWindow(hostPosition);
+            view.getLocationInWindow(barPosition);
+            int left = barPosition[0] - hostPosition[0];
+            int top = barPosition[1] - hostPosition[1];
+            // Fixed NSGo chrome can reserve space. Sample the adjacent scrolling strip.
+            int sampleTop = bottom ? top - view.getHeight() : top + view.getHeight();
+            sampleTop = Math.max(0, Math.min(sampleTop, host.getHeight() - view.getHeight()));
+            Canvas bitmapCanvas = new Canvas(sample);
+            bitmapCanvas.scale(width / (float) getBounds().width(), height / (float) getBounds().height());
+            bitmapCanvas.translate(-left, -sampleTop);
+            controller.capturing = true;
+            try {
+                host.draw(bitmapCanvas);
+            } catch (RuntimeException error) {
+                samplingUnavailable = true;
+                sampleReady = false;
+                XposedBridge.log("MyGool Glass sample fallback: " + error.getClass().getSimpleName());
+                return false;
+            } finally {
+                controller.capturing = false;
+            }
+            blur.setPosition(0, 0, width, height);
+            Canvas recording = blur.beginRecording(width, height);
+            try {
+                recording.drawBitmap(sample, 0, 0, image);
+            } finally {
+                blur.endRecording();
+            }
+            sampleReady = true;
+            return true;
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(ColorFilter filter) {}
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+}
+
