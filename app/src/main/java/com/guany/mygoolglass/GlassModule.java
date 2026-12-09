@@ -12,7 +12,6 @@ import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
-import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -35,14 +34,17 @@ public final class GlassModule implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam load) {
-        if (!TARGET.equals(load.packageName) || !TARGET.equals(load.processName)) return;
-        Class<?> activity = XposedHelpers.findClassIfExists("dev.oneo.nsgo.NsgoActivity", load.classLoader);
-        if (activity == null) return;
-        XposedHelpers.findAndHookMethod(activity, "onCreate", Bundle.class, new XC_MethodHook() {
+        if (!TARGET.equals(load.packageName)) return;
+        XposedBridge.log("MyGool Glass 0.2: loaded in " + load.processName);
+        Set<View> installed = Collections.newSetFromMap(new java.util.WeakHashMap<>());
+        XposedHelpers.findAndHookMethod(Activity.class, "onPostResume", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 Activity screen = (Activity) param.thisObject;
+                if (!TARGET.equals(screen.getPackageName())) return;
                 View decor = screen.getWindow().getDecorView();
+                if (!installed.add(decor)) return;
+                XposedBridge.log("MyGool Glass 0.2: activity " + screen.getClass().getName());
                 Controller controller = new Controller(decor);
                 decor.getViewTreeObserver().addOnPreDrawListener(controller);
                 decor.addOnAttachStateChangeListener(controller);
@@ -57,6 +59,8 @@ public final class GlassModule implements IXposedHookLoadPackage {
         private View host;
         private long nextScan;
         private boolean capturing;
+        private boolean announcedHost;
+        private int reportedBars = -1;
 
         Controller(View decor) { this.decor = decor; }
 
@@ -70,11 +74,19 @@ public final class GlassModule implements IXposedHookLoadPackage {
             try {
                 if (host == null || !host.isAttachedToWindow()) host = findHost(decor);
                 if (host == null || host.getWidth() == 0) return true;
+                if (!announcedHost) {
+                    announcedHost = true;
+                    XposedBridge.log("MyGool Glass 0.2: NSGo host found");
+                }
                 long now = android.os.SystemClock.uptimeMillis();
                 if (now >= nextScan) {
                     nextScan = now + 200;
                     Set<View> visible = Collections.newSetFromMap(new IdentityHashMap<>());
                     findBars(host, visible);
+                    if (reportedBars != visible.size()) {
+                        reportedBars = visible.size();
+                        XposedBridge.log("MyGool Glass 0.2: matched bars=" + reportedBars);
+                    }
                     bars.entrySet().removeIf(entry -> {
                         if (visible.contains(entry.getKey())) return false;
                         entry.getValue().restore();
@@ -89,7 +101,9 @@ public final class GlassModule implements IXposedHookLoadPackage {
         }
 
         private View findHost(View view) {
-            if (HOST.equals(view.getClass().getName())) return view;
+            for (Class<?> type = view.getClass(); type != null; type = type.getSuperclass()) {
+                if (HOST.equals(type.getName())) return view;
+            }
             if (view instanceof ViewGroup group) {
                 for (int i = 0; i < group.getChildCount(); i++) {
                     View result = findHost(group.getChildAt(i));
@@ -108,8 +122,8 @@ public final class GlassModule implements IXposedHookLoadPackage {
             if (!host.getGlobalVisibleRect(window)) return;
             int height = group.getHeight();
             boolean wide = group.getWidth() >= window.width() * 0.89f;
-            CharSequence label = group.getContentDescription();
-            boolean bottom = wide && height >= dp(40) && height <= dp(105)
+            CharSequence label = nodeLabel(group);
+            boolean bottom = wide && height >= dp(40) && height <= dp(135)
                     && location.bottom >= window.bottom - dp(62)
                     && ("�ᰲ".contentEquals(label == null ? "" : label) || hasMainTabs(group));
             boolean top = wide && height >= dp(44) && height <= dp(93)
@@ -128,19 +142,37 @@ public final class GlassModule implements IXposedHookLoadPackage {
         }
 
         private boolean hasMainTabs(ViewGroup group) {
-            return containsText(group, "��ҳ", 3) && containsText(group, "����", 3)
-                    && containsText(group, "����", 3) && containsText(group, "�ҵ�", 3);
+            return containsText(group, "��ҳ", 5) && containsText(group, "����", 5)
+                    && containsText(group, "����", 5) && containsText(group, "�ҵ�", 5);
         }
 
         private boolean hasHeaderContent(ViewGroup group) {
-            return containsText(group, "����", 2) || containsText(group, "����", 2)
-                    || containsText(group, "����", 2) || containsText(group, "����", 2)
-                    || containsText(group, "�ҵ�", 2) || containsText(group, "�ᰲ", 2);
+            return containsText(group, "����", 4) || containsText(group, "����", 4)
+                    || containsText(group, "����", 4) || containsText(group, "����", 4)
+                    || containsText(group, "�ҵ�", 4) || containsText(group, "�ᰲ", 4);
+        }
+
+        private CharSequence nodeLabel(View view) {
+            try {
+                Object registry = XposedHelpers.getObjectField(host, "byView");
+                if (registry instanceof Map<?, ?> entries) {
+                    Object node = entries.get(view);
+                    if (node != null) {
+                        String label = (String) XposedHelpers.getObjectField(node, "label");
+                        if (label != null && !label.isEmpty()) return label;
+                        String text = (String) XposedHelpers.getObjectField(node, "text");
+                        if (text != null && !text.isEmpty()) return text;
+                    }
+                }
+            } catch (NoSuchFieldError ignored) {
+                // Other NSGo revisions can still expose the native description.
+            }
+            return view.getContentDescription();
         }
 
         private boolean containsText(View view, String expected, int depth) {
             if (!view.isShown()) return false;
-            CharSequence description = view.getContentDescription();
+            CharSequence description = nodeLabel(view);
             if (description != null && expected.contentEquals(description)) return true;
             if (view instanceof TextView text && expected.contentEquals(text.getText())) return true;
             if (depth > 0 && view instanceof ViewGroup group) {
