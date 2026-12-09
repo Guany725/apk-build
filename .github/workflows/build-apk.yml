@@ -4,7 +4,8 @@ on:
   push:
     branches: [main]
     paths:
-      - 'app/src/main/java/**'
+      - 'app/**'
+      - 'settings.gradle'
 permissions:
   contents: read
 jobs:
