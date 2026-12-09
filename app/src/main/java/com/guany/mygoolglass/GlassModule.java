@@ -36,7 +36,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam load) {
-        XposedBridge.log("MyGool Glass 0.6: callback package=" + load.packageName
+        XposedBridge.log("MyGool Glass 0.7: callback package=" + load.packageName
                 + " process=" + load.processName);
         if (!TARGET.equals(load.packageName)) return;
         Set<View> installed = Collections.newSetFromMap(new java.util.WeakHashMap<>());
@@ -47,7 +47,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
                 if (!TARGET.equals(screen.getPackageName())) return;
                 View decor = screen.getWindow().getDecorView();
                 if (!installed.add(decor)) return;
-                XposedBridge.log("MyGool Glass 0.6: activity " + screen.getClass().getName());
+                XposedBridge.log("MyGool Glass 0.7: activity " + screen.getClass().getName());
                 Controller controller = new Controller(screen.getWindow(), decor);
                 decor.getViewTreeObserver().addOnPreDrawListener(controller);
                 decor.addOnAttachStateChangeListener(controller);
@@ -61,6 +61,10 @@ public final class GlassModule implements IXposedHookLoadPackage {
         private final Window window;
         private final int originalStatusColor;
         private Bar statusBar;
+        private Bar headerGlass;
+        private final Rect headerBand = new Rect();
+        private final int originalNavigationColor;
+        private final boolean originalNavigationContrast;
         private final Drawable statusBackdrop = new Drawable() {
             @Override public void draw(Canvas canvas) {
                 if (statusBar != null) statusBar.drawSurface(canvas, getBounds(), false);
@@ -80,6 +84,8 @@ public final class GlassModule implements IXposedHookLoadPackage {
             this.window = window;
             this.decor = decor;
             originalStatusColor = window.getStatusBarColor();
+            originalNavigationColor = window.getNavigationBarColor();
+            originalNavigationContrast = window.isNavigationBarContrastEnforced();
         }
 
         int dp(float value) {
@@ -93,7 +99,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
                 if (host == null || host.getWidth() == 0) return true;
                 if (!announcedHost) {
                     announcedHost = true;
-                    XposedBridge.log("MyGool Glass 0.6: NSGo host found");
+                    XposedBridge.log("MyGool Glass 0.7: NSGo host found");
                 }
                 long now = android.os.SystemClock.uptimeMillis();
                 if (now >= nextScan) {
@@ -104,7 +110,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
                     findDetailAndHomePanels(host, visible);
                     if (reportedBars != visible.size()) {
                         reportedBars = visible.size();
-                        XposedBridge.log("MyGool Glass 0.6: matched bars=" + reportedBars);
+                        XposedBridge.log("MyGool Glass 0.7: matched bars=" + reportedBars);
                     }
                     bars.entrySet().removeIf(entry -> {
                         if (visible.contains(entry.getKey())) return false;
@@ -112,6 +118,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
                         return true;
                     });
                 }
+                updateHeaderBand();
                 updateStatusBackdrop();
                 for (Bar bar : bars.values()) bar.capture();
             } catch (RuntimeException error) {
@@ -167,7 +174,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
                 value = XposedHelpers.getObjectField(host, "byView");
             } catch (NoSuchFieldError missing) {
                 if (!reportedCandidates) {
-                    XposedBridge.log("MyGool Glass 0.6: NSGo node registry unavailable");
+                    XposedBridge.log("MyGool Glass 0.7: NSGo node registry unavailable");
                     reportedCandidates = true;
                 }
                 return;
@@ -203,7 +210,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
             }
             if (!reportedCandidates && (bottom != null || candidates.length() > 0)) {
                 reportedCandidates = true;
-                XposedBridge.log("MyGool Glass 0.6: host " + window.toShortString()
+                XposedBridge.log("MyGool Glass 0.7: host " + window.toShortString()
                         + " tab candidates:" + candidates);
             }
             if (bottom != null) install(bottom, true, visible);
@@ -240,7 +247,9 @@ public final class GlassModule implements IXposedHookLoadPackage {
                 }
             }
             if (style != null && !visible.contains(view)) {
-                install(view, false, style, visible);
+                View panel = "author".equals(style) ? topContainer(view) : view;
+                install(panel, false, style, visible);
+                if (panel != view) bars.get(panel).clearStrip(view);
                 if ("search".equals(style) || "author".equals(style)) return;
             }
             if (view instanceof ViewGroup group) {
@@ -260,7 +269,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
             if (bar == null) {
                 bar = new Bar(this, view, bottom, style);
                 bars.put(view, bar);
-                XposedBridge.log("MyGool Glass 0.6: styled " + style);
+                XposedBridge.log("MyGool Glass 0.7: styled " + style);
             }
             bar.apply();
         }
@@ -273,6 +282,26 @@ public final class GlassModule implements IXposedHookLoadPackage {
                 top = parent;
             }
             return top;
+        }
+
+        private void updateHeaderBand() {
+            headerGlass = null;
+            headerBand.setEmpty();
+            Rect frame = new Rect();
+            int[] position = new int[2];
+            boolean navigation = false;
+            for (Bar bar : bars.values()) {
+                navigation |= bar.bottom;
+                if (!"header".equals(bar.style) && !"channels".equals(bar.style)) continue;
+                bar.view.getLocationInWindow(position);
+                frame.set(position[0], position[1], position[0] + bar.view.getWidth(),
+                        position[1] + bar.view.getHeight());
+                headerBand.union(frame);
+                if (headerGlass == null || "header".equals(bar.style)) headerGlass = bar;
+            }
+            if (headerGlass != null) headerBand.top = 0;
+            window.setNavigationBarColor(navigation ? android.graphics.Color.TRANSPARENT : originalNavigationColor);
+            window.setNavigationBarContrastEnforced(!navigation && originalNavigationContrast);
         }
 
         private void updateStatusBackdrop() {
@@ -366,6 +395,8 @@ public final class GlassModule implements IXposedHookLoadPackage {
             ViewTreeObserver observer = decor.getViewTreeObserver();
             if (observer.isAlive()) observer.removeOnPreDrawListener(this);
             decor.removeOnAttachStateChangeListener(this);
+            window.setNavigationBarColor(originalNavigationColor);
+            window.setNavigationBarContrastEnforced(originalNavigationContrast);
             if (statusBar != null) {
                 decor.getOverlay().remove(statusBackdrop);
                 window.setStatusBarColor(originalStatusColor);
@@ -428,12 +459,26 @@ public final class GlassModule implements IXposedHookLoadPackage {
                     clearStrip(parent);
                 }
                 if (view instanceof ViewGroup group) styleTabIndicators(group);
+            } else if ("channels".equals(style) || "author".equals(style)) {
+                clearPanelStrips(view, 2);
             } else if ("header".equals(style) && view instanceof ViewGroup group) {
                 for (int i = 0; i < group.getChildCount(); i++) {
                     View strip = group.getChildAt(i);
                     if (strip.getWidth() >= view.getWidth() * 0.9f
                             && strip.getHeight() >= controller.dp(18)
                             && strip.getHeight() <= controller.dp(100)) clearStrip(strip);
+                }
+            }
+        }
+
+        private void clearPanelStrips(View root, int depth) {
+            if (depth == 0 || !(root instanceof ViewGroup group)) return;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                if (child.getHeight() >= controller.dp(24)
+                        && ("channels".equals(style) || child.getWidth() >= view.getWidth() * 0.72f)) {
+                    if (!controller.bars.containsKey(child)) clearStrip(child);
+                    clearPanelStrips(child, depth - 1);
                 }
             }
         }
@@ -497,7 +542,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
 
         @Override
         public void draw(Canvas canvas) {
-            drawSurface(canvas, getBounds(), bottom || "search".equals(style) || "author".equals(style));
+            drawSurface(canvas, getBounds(), bottom || "search".equals(style));
         }
 
         void drawSurface(Canvas canvas, Rect bounds, boolean capsule) {
@@ -510,12 +555,22 @@ public final class GlassModule implements IXposedHookLoadPackage {
             clip.addRoundRect(shape, radius, radius, android.graphics.Path.Direction.CW);
             int save = canvas.save();
             canvas.clipPath(clip);
-            boolean drewBlur = canvas.isHardwareAccelerated() && sampleReady && sample != null;
+            boolean shared = ("header".equals(style) || "channels".equals(style)) && controller.headerGlass != null;
+            Bar source = shared ? controller.headerGlass : this;
+            boolean drewBlur = canvas.isHardwareAccelerated() && source.sampleReady && source.sample != null;
             if (drewBlur) {
                 int imageSave = canvas.save();
-                canvas.translate(bounds.left, bounds.top);
-                canvas.scale(bounds.width() / (float) sample.getWidth(), bounds.height() / (float) sample.getHeight());
-                canvas.drawRenderNode(blur);
+                if (shared) {
+                    if (bounds == getBounds()) view.getLocationInWindow(barPosition);
+                    else controller.decor.getLocationInWindow(barPosition);
+                    Rect band = controller.headerBand;
+                    canvas.translate(band.left - barPosition[0], band.top - barPosition[1]);
+                    canvas.scale(band.width() / (float) source.sample.getWidth(), band.height() / (float) source.sample.getHeight());
+                } else {
+                    canvas.translate(bounds.left, bounds.top);
+                    canvas.scale(bounds.width() / (float) source.sample.getWidth(), bounds.height() / (float) source.sample.getHeight());
+                }
+                canvas.drawRenderNode(source.blur);
                 canvas.restoreToCount(imageSave);
             }
             boolean dark = (view.getResources().getConfiguration().uiMode & 0x30) == 0x20;
@@ -532,6 +587,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
         }
 
         void capture() {
+            if ("channels".equals(style) && controller.headerGlass != null && controller.headerGlass != this) return;
             if (pending || restored || !view.isShown() || view.getWindowVisibility() != View.VISIBLE) return;
             long now = android.os.SystemClock.uptimeMillis();
             if (now < nextSample) return;
@@ -545,6 +601,7 @@ public final class GlassModule implements IXposedHookLoadPackage {
             int hostBottom = hostTop + host.getHeight();
             int sourceHeight = Math.min(view.getHeight(), host.getHeight());
             int sourceTop = (bottom || "post-actions".equals(style)) ? barPosition[1] - sourceHeight : barPosition[1] + view.getHeight();
+            if (controller.headerGlass == this) sourceTop = controller.headerBand.bottom;
             sourceTop = Math.max(hostTop, Math.min(sourceTop, hostBottom - sourceHeight));
             int left = Math.max(hostPosition[0], barPosition[0]);
             int right = Math.min(hostPosition[0] + host.getWidth(), barPosition[0] + view.getWidth());
@@ -573,6 +630,11 @@ public final class GlassModule implements IXposedHookLoadPackage {
                         }
                         sampleReady = true;
                         invalidateSelf();
+                        if (controller.headerGlass == this) {
+                            for (Bar bar : controller.bars.values()) {
+                                if ("channels".equals(bar.style)) bar.invalidateSelf();
+                            }
+                        }
                         if (controller.statusBar == this) controller.statusBackdrop.invalidateSelf();
                     }
                     view.postInvalidateDelayed(Math.max(1L, nextSample - android.os.SystemClock.uptimeMillis()));
